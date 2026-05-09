@@ -1,0 +1,43 @@
+#!/bin/bash
+# Root helper — updates the SDDM theme background.
+# Called via sudo from wallpaper-sync. Installed to /usr/local/bin/.
+
+set -euo pipefail
+
+WALLPAPER="${1:-}"
+
+if [[ -z "$WALLPAPER" ]]; then
+    echo "Usage: sddm-set-background <path-to-image>" >&2
+    exit 1
+fi
+
+if [[ ! -f "$WALLPAPER" ]]; then
+    echo "ERROR: file not found: $WALLPAPER" >&2
+    exit 1
+fi
+
+get_sddm_theme() {
+    local theme
+    # /etc/sddm.conf.d/ takes priority over /etc/sddm.conf
+    theme=$(grep -rh "^Current=" /etc/sddm.conf.d/ 2>/dev/null | tail -1 | cut -d= -f2)
+    if [[ -z "$theme" ]]; then
+        theme=$(grep "^Current=" /etc/sddm.conf 2>/dev/null | cut -d= -f2)
+    fi
+    echo "${theme:-breeze}"
+}
+
+THEME="$(get_sddm_theme)"
+THEME_CONF="/usr/share/sddm/themes/$THEME/theme.conf"
+
+if [[ ! -f "$THEME_CONF" ]]; then
+    echo "ERROR: SDDM theme config not found: $THEME_CONF" >&2
+    exit 1
+fi
+
+if grep -q "^background=" "$THEME_CONF"; then
+    sed -i "s|^background=.*|background=$WALLPAPER|" "$THEME_CONF"
+else
+    echo "background=$WALLPAPER" >> "$THEME_CONF"
+fi
+
+echo "SDDM background updated ($THEME): $WALLPAPER"

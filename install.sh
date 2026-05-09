@@ -1,0 +1,84 @@
+#!/bin/bash
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+info()    { echo "[kde-wallpaper-sync] $*"; }
+success() { echo "[kde-wallpaper-sync] ✓ $*"; }
+warn()    { echo "[kde-wallpaper-sync] WARNING: $*" >&2; }
+die()     { echo "[kde-wallpaper-sync] ERROR: $*" >&2; exit 1; }
+
+# ── Dependencies ──────────────────────────────────────────────────────────────
+
+check_deps() {
+    local missing=()
+    command -v kwriteconfig6 &>/dev/null || missing+=("kwriteconfig6 (KDE)")
+    command -v inotifywait &>/dev/null   || missing+=("inotifywait (inotify-tools)")
+
+    if (( ${#missing[@]} )); then
+        echo "Missing dependencies:"
+        printf '  - %s\n' "${missing[@]}"
+
+        if command -v pacman &>/dev/null; then
+            info "Installing via pacman..."
+            sudo pacman -S --noconfirm inotify-tools
+        elif command -v apt-get &>/dev/null; then
+            info "Installing via apt..."
+            sudo apt-get install -y inotify-tools
+        elif command -v dnf &>/dev/null; then
+            info "Installing via dnf..."
+            sudo dnf install -y inotify-tools
+        else
+            die "Please install the missing dependencies manually and re-run."
+        fi
+    fi
+}
+
+# ── SDDM theme detection ──────────────────────────────────────────────────────
+
+get_sddm_theme() {
+    local theme
+    theme=$(grep -rh "^Current=" /etc/sddm.conf.d/ 2>/dev/null | tail -1 | cut -d= -f2)
+    if [[ -z "$theme" ]]; then
+        theme=$(grep "^Current=" /etc/sddm.conf 2>/dev/null | cut -d= -f2)
+    fi
+    echo "${theme:-breeze}"
+}
+
+# ── Install ───────────────────────────────────────────────────────────────────
+
+check_deps
+
+SDDM_THEME="$(get_sddm_theme)"
+SDDM_THEME_CONF="/usr/share/sddm/themes/$SDDM_THEME/theme.conf"
+
+info "Detected SDDM theme: $SDDM_THEME"
+
+if [[ ! -f "$SDDM_THEME_CONF" ]]; then
+    warn "SDDM theme config not found at $SDDM_THEME_CONF"
+    warn "SDDM login screen sync will not work until the theme is corrected."
+fi
+
+# User watcher script
+install -Dm755 "$REPO_DIR/scripts/wallpaper-sync" "$HOME/.local/bin/wallpaper-sync"
+success "Installed wallpaper-sync → ~/.local/bin/wallpaper-sync"
+
+# Root SDDM helper
+sudo install -Dm755 "$REPO_DIR/scripts/sddm-set-background" /usr/local/bin/sddm-set-background
+success "Installed sddm-set-background → /usr/local/bin/sddm-set-background"
+
+# Sudoers rule
+echo "$USER ALL=(ALL) NOPASSWD: /usr/local/bin/sddm-set-background" \
+    | sudo tee /etc/sudoers.d/sddm-wallpaper > /dev/null
+sudo chmod 440 /etc/sudoers.d/sddm-wallpaper
+success "Installed sudoers rule → /etc/sudoers.d/sddm-wallpaper"
+
+# Systemd user service
+install -Dm644 "$REPO_DIR/systemd/wallpaper-sync.service" \
+    "$HOME/.config/systemd/user/wallpaper-sync.service"
+systemctl --user daemon-reload
+systemctl --user enable --now wallpaper-sync.service
+success "Enabled and started wallpaper-sync.service"
+
+echo ""
+echo "Done. Change your desktop wallpaper in KDE and it will sync automatically."
