@@ -34,7 +34,17 @@ check_deps() {
     fi
 }
 
-# ── SDDM theme detection ──────────────────────────────────────────────────────
+# ── Login manager detection ───────────────────────────────────────────────────
+
+get_display_manager() {
+    local unit
+    unit="$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || true)"
+    case "$(basename "$unit")" in
+        plasmalogin.service) echo plasmalogin ;;
+        sddm.service)        echo sddm ;;
+        *)                   echo "" ;;
+    esac
+}
 
 get_sddm_theme() {
     local theme
@@ -49,40 +59,56 @@ get_sddm_theme() {
 
 check_deps
 
-SDDM_THEME="$(get_sddm_theme)"
-SDDM_THEME_CONF="/usr/share/sddm/themes/$SDDM_THEME/theme.conf"
-
-info "Detected SDDM theme: $SDDM_THEME"
-
-if [[ ! -f "$SDDM_THEME_CONF" ]]; then
-    warn "SDDM theme config not found at $SDDM_THEME_CONF"
-    warn "SDDM login screen sync will not work until the theme is corrected."
-fi
+DM="$(get_display_manager)"
+case "$DM" in
+    plasmalogin)
+        HELPER=plasmalogin-set-wallpaper
+        info "Detected login manager: plasmalogin"
+        ;;
+    sddm)
+        HELPER=sddm-set-background
+        SDDM_THEME="$(get_sddm_theme)"
+        info "Detected login manager: SDDM (theme: $SDDM_THEME)"
+        if [[ ! -f "/usr/share/sddm/themes/$SDDM_THEME/theme.conf" ]]; then
+            warn "SDDM theme config not found at /usr/share/sddm/themes/$SDDM_THEME/theme.conf"
+            warn "Login screen sync will not work until the theme is corrected."
+        fi
+        ;;
+    *)
+        HELPER=""
+        warn "Login manager is neither SDDM nor plasmalogin; only the lockscreen will be synced."
+        ;;
+esac
 
 # User watcher script
 install -Dm755 "$REPO_DIR/scripts/wallpaper-sync" "$HOME/.local/bin/wallpaper-sync"
 success "Installed wallpaper-sync → ~/.local/bin/wallpaper-sync"
 
-# Root SDDM helper
-sudo install -Dm755 "$REPO_DIR/scripts/sddm-set-background" /usr/local/bin/sddm-set-background
-success "Installed sddm-set-background → /usr/local/bin/sddm-set-background"
+if [[ -n "$HELPER" ]]; then
+    # Root helper
+    sudo install -Dm755 -o root -g root "$REPO_DIR/scripts/$HELPER" "/usr/local/bin/$HELPER"
+    success "Installed $HELPER → /usr/local/bin/$HELPER"
 
-# Sudoers rule (validated with visudo before it goes live; a broken file in sudoers.d can lock you out of sudo)
-SUDOERS_TMP="$(mktemp)"
-echo "$USER ALL=(root) NOPASSWD: /usr/local/bin/sddm-set-background" > "$SUDOERS_TMP"
-if ! sudo visudo -cqf "$SUDOERS_TMP"; then
+    # Sudoers rule (validated with visudo before it goes live; a broken file in sudoers.d can lock you out of sudo)
+    SUDOERS_TMP="$(mktemp)"
+    echo "$USER ALL=(root) NOPASSWD: /usr/local/bin/$HELPER" > "$SUDOERS_TMP"
+    if ! sudo visudo -cqf "$SUDOERS_TMP"; then
+        rm -f "$SUDOERS_TMP"
+        die "generated sudoers rule failed validation; nothing installed in /etc/sudoers.d"
+    fi
+    sudo install -m 440 -o root -g root "$SUDOERS_TMP" /etc/sudoers.d/kde-wallpaper-sync
     rm -f "$SUDOERS_TMP"
-    die "generated sudoers rule failed validation; nothing installed in /etc/sudoers.d"
+    # Older installs used this name.
+    sudo rm -f /etc/sudoers.d/sddm-wallpaper
+    success "Installed sudoers rule → /etc/sudoers.d/kde-wallpaper-sync"
 fi
-sudo install -m 440 -o root -g root "$SUDOERS_TMP" /etc/sudoers.d/sddm-wallpaper
-rm -f "$SUDOERS_TMP"
-success "Installed sudoers rule → /etc/sudoers.d/sddm-wallpaper"
 
 # Systemd user service
 install -Dm644 "$REPO_DIR/systemd/wallpaper-sync.service" \
     "$HOME/.config/systemd/user/wallpaper-sync.service"
 systemctl --user daemon-reload
-systemctl --user enable --now wallpaper-sync.service
+systemctl --user enable wallpaper-sync.service
+systemctl --user restart wallpaper-sync.service
 success "Enabled and started wallpaper-sync.service"
 
 echo ""

@@ -13,10 +13,11 @@ success "Removed systemd service"
 rm -f "$HOME/.local/bin/wallpaper-sync"
 success "Removed wallpaper-sync"
 
-sudo rm -f /usr/local/bin/sddm-set-background
-success "Removed sddm-set-background"
+sudo rm -f /usr/local/bin/sddm-set-background /usr/local/bin/plasmalogin-set-wallpaper
+sudo rm -rf /usr/local/share/plasmalogin-wallpaper
+success "Removed login screen helpers"
 
-sudo rm -f /etc/sudoers.d/sddm-wallpaper
+sudo rm -f /etc/sudoers.d/kde-wallpaper-sync /etc/sudoers.d/sddm-wallpaper
 success "Removed sudoers rule"
 
 echo ""

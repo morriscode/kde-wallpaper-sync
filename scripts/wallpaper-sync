@@ -1,17 +1,34 @@
 #!/bin/bash
 # Watches KDE Plasma desktop config and syncs the wallpaper to the lockscreen
-# and SDDM login screen whenever it changes.
+# and the login screen (SDDM or plasmalogin) whenever it changes.
+#
+# The current wallpaper comes from plasmashell over D-Bus rather than from the
+# config file, which can hold stale entries from old containments.
 
-set -euo pipefail
+set -uo pipefail
 
 command -v inotifywait &>/dev/null || { echo "ERROR: inotifywait not found — install inotify-tools" >&2; exit 1; }
 command -v kwriteconfig6 &>/dev/null || { echo "ERROR: kwriteconfig6 not found — is KDE installed?" >&2; exit 1; }
+command -v qdbus6 &>/dev/null || { echo "ERROR: qdbus6 not found — install qt6-tools" >&2; exit 1; }
 
 PLASMA_CONFIG="$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc"
-SDDM_HELPER="/usr/local/bin/sddm-set-background"
+
+# Whichever login-screen helper install.sh put in place.
+LOGIN_HELPER=""
+for helper in /usr/local/bin/plasmalogin-set-wallpaper /usr/local/bin/sddm-set-background; do
+    [[ -x "$helper" ]] && { LOGIN_HELPER="$helper"; break; }
+done
 
 get_current_wallpaper() {
-    grep -m1 "^Image=file://" "$PLASMA_CONFIG" 2>/dev/null | sed 's|^Image=file://||'
+    # Read the Image setting of whichever wallpaper plugin is active. Don't
+    # assign d.wallpaperPlugin: that would switch the user's plugin.
+    local uri
+    uri="$(qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript '
+        var d = desktops()[0];
+        d.currentConfigGroup = ["Wallpaper", d.wallpaperPlugin, "General"];
+        print(d.readConfig("Image"));
+    ' 2>/dev/null)"
+    [[ "$uri" == file://* ]] && echo "${uri#file://}"
 }
 
 sync_wallpaper() {
@@ -32,20 +49,29 @@ sync_wallpaper() {
         --group "Greeter" --group "Wallpaper" --group "org.kde.image" --group "General" \
         --key "PreviewImage" "file://$path"
 
-    # SDDM login screen
-    if [[ -x "$SDDM_HELPER" ]]; then
-        sudo "$SDDM_HELPER" "$path"
+    # Login screen
+    if [[ -n "$LOGIN_HELPER" ]]; then
+        sudo -n "$LOGIN_HELPER" "$path" || echo "WARNING: login screen wallpaper not updated" >&2
     else
-        echo "WARNING: $SDDM_HELPER not found — SDDM wallpaper not updated" >&2
+        echo "WARNING: no login screen helper installed — login wallpaper not updated" >&2
     fi
 }
 
-last=""
+# The service can start before plasmashell is up.
+for _ in {1..30}; do
+    [[ -n "$(get_current_wallpaper)" ]] && break
+    sleep 1
+done
+
+last="$(get_current_wallpaper)"
+[[ -n "$last" ]] && sync_wallpaper "$last"
 
 # KDE writes config atomically via rename, so watch the directory for moved_to.
 inotifywait -q -m -e close_write,moved_to \
     --include "plasma-org\\.kde\\.plasma\\.desktop-appletsrc" \
     "$(dirname "$PLASMA_CONFIG")" | while read -r _; do
+    # The file lands before D-Bus reports the new wallpaper.
+    sleep 1
     current="$(get_current_wallpaper)"
     if [[ -n "$current" && "$current" != "$last" ]]; then
         last="$current"

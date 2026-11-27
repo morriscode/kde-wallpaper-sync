@@ -1,0 +1,81 @@
+#!/bin/bash
+# Root helper: sets the plasmalogin login-screen wallpaper.
+# Called via sudo from wallpaper-sync. Installed to /usr/local/bin/.
+#
+# plasmalogin runs as its own user and can't read /home/<user> (mode 700), so
+# the image is copied to a root-owned, world-readable folder and
+# /etc/plasmalogin.conf is pointed at the copy.
+#
+# This runs as root without a password, so its argument is untrusted. A plain
+# copy of whatever path it's given would let any process running as the user
+# make a world-readable copy of any file on the system (/etc/shadow, SSH host
+# keys). So the file is opened first and checked through the open descriptor
+# (no swapping a symlink in between check and copy): it must be a regular
+# image file, in the calling user's home (and owned by them) or in a system
+# wallpaper folder.
+
+set -euo pipefail
+umask 022
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+[[ $# -eq 1 && -n "$1" ]] || die "usage: plasmalogin-set-wallpaper <path-to-image>"
+
+# Not inside /var/lib/plasmalogin: that folder belongs to the plasmalogin user,
+# which could plant symlinks there for root to write through.
+DEST_DIR="/usr/local/share/plasmalogin-wallpaper"
+CONF="/etc/plasmalogin.conf"
+
+exec 3<"$1" || die "can't open: $1"
+WALLPAPER="$(readlink "/proc/$$/fd/3")" || die "can't resolve: $1"
+[[ -f "/proc/$$/fd/3" && ! -d "/proc/$$/fd/3" ]] || die "not a regular file: $WALLPAPER"
+
+if [[ "$WALLPAPER" =~ [[:cntrl:]] || "$WALLPAPER" == *\\* ]]; then
+    die "refusing path with control characters or backslashes"
+fi
+
+owner="$(stat -L -c %u "/proc/$$/fd/3")"
+case "$WALLPAPER" in
+    /usr/share/wallpapers/*|/usr/share/backgrounds/*)
+        ;;
+    /home/*/*)
+        # Your own files only, not another user's.
+        [[ -n "${SUDO_UID:-}" && "$owner" == "$SUDO_UID" ]] \
+            || die "refusing a file not owned by the calling user: $WALLPAPER"
+        ;;
+    *)
+        die "refusing path outside /home, /usr/share/wallpapers, /usr/share/backgrounds: $WALLPAPER"
+        ;;
+esac
+
+# /dev/fd/3 (the inherited descriptor) reopens the very file that was checked,
+# whatever happens to the path afterwards.
+FD="/dev/fd/3"
+mime="$(file --brief --mime-type -L "$FD")" || die "can't read: $WALLPAPER"
+[[ "$mime" == image/* ]] || die "not an image ($mime): $WALLPAPER"
+
+ext="${WALLPAPER##*.}"
+[[ "$ext" =~ ^[A-Za-z0-9]{1,5}$ ]] || ext="img"
+
+install -d -m 755 -o root -g root "$DEST_DIR"
+[[ -d "$DEST_DIR" && ! -L "$DEST_DIR" ]] || die "$DEST_DIR is not a plain directory"
+
+tmp="$(mktemp "$DEST_DIR/.incoming.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+cat <&3 >"$tmp"
+exec 3<&-
+chmod 644 "$tmp"
+
+# Name it by content, so plasmalogin sees a new file when the wallpaper changes.
+dest="$DEST_DIR/wallpaper-$(sha256sum "$tmp" | cut -c1-16).${ext,,}"
+mv -f "$tmp" "$dest"
+trap - EXIT
+
+# Drop older copies (find -delete never follows symlinks).
+find "$DEST_DIR" -maxdepth 1 -type f -name 'wallpaper-*' ! -path "$dest" -delete
+
+kwriteconfig6 --file "$CONF" \
+    --group "Greeter" --group "Wallpaper" --group "org.kde.image" --group "General" \
+    --key "Image" "file://$dest"
+
+echo "plasmalogin wallpaper updated: $WALLPAPER"
