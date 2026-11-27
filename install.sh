@@ -67,10 +67,15 @@ success "Installed wallpaper-sync → ~/.local/bin/wallpaper-sync"
 sudo install -Dm755 "$REPO_DIR/scripts/sddm-set-background" /usr/local/bin/sddm-set-background
 success "Installed sddm-set-background → /usr/local/bin/sddm-set-background"
 
-# Sudoers rule
-echo "$USER ALL=(ALL) NOPASSWD: /usr/local/bin/sddm-set-background" \
-    | sudo tee /etc/sudoers.d/sddm-wallpaper > /dev/null
-sudo chmod 440 /etc/sudoers.d/sddm-wallpaper
+# Sudoers rule (validated with visudo before it goes live; a broken file in sudoers.d can lock you out of sudo)
+SUDOERS_TMP="$(mktemp)"
+echo "$USER ALL=(root) NOPASSWD: /usr/local/bin/sddm-set-background" > "$SUDOERS_TMP"
+if ! sudo visudo -cqf "$SUDOERS_TMP"; then
+    rm -f "$SUDOERS_TMP"
+    die "generated sudoers rule failed validation; nothing installed in /etc/sudoers.d"
+fi
+sudo install -m 440 -o root -g root "$SUDOERS_TMP" /etc/sudoers.d/sddm-wallpaper
+rm -f "$SUDOERS_TMP"
 success "Installed sudoers rule → /etc/sudoers.d/sddm-wallpaper"
 
 # Systemd user service

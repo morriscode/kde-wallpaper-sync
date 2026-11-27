@@ -24,6 +24,16 @@ The installer will:
 - Install a background watcher as a systemd user service
 - Set up a passwordless sudo rule scoped to only the SDDM update helper
 
+## Security
+
+The SDDM theme lives in `/usr/share`, so updating it needs root. The installer adds one sudoers rule that lets your
+user run only `/usr/local/bin/sddm-set-background` without a password. Because that helper runs as root, it treats
+its argument as untrusted: the path must resolve to an existing image under `/home`, `/usr/share/wallpapers` or
+`/usr/share/backgrounds`, may not contain control characters or backslashes, and is written to `theme.conf` as plain
+text (no `sed`, no shell). Uninstalling removes the rule.
+
+Found a problem? Open an issue.
+
 ## Uninstall
 
 ```bash
@@ -44,3 +54,7 @@ KDE writes config files atomically — it writes to a temp file then renames it 
 
 - Multi-monitor setups with different wallpapers per screen: only the first wallpaper found is synced to the lockscreen/SDDM
 - SDDM themes that don't use a `background=` key in `theme.conf` may not be supported
+
+## License
+
+MIT, see [LICENSE](LICENSE).

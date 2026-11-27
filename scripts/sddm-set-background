@@ -1,19 +1,38 @@
 #!/bin/bash
 # Root helper — updates the SDDM theme background.
 # Called via sudo from wallpaper-sync. Installed to /usr/local/bin/.
+#
+# This runs as root without a password, so it treats its argument as untrusted:
+# the path must resolve to an existing image in a wallpaper location, and it is
+# written to theme.conf as plain text (never interpreted by sed or the shell).
 
 set -euo pipefail
 
-WALLPAPER="${1:-}"
+die() { echo "ERROR: $*" >&2; exit 1; }
 
-if [[ -z "$WALLPAPER" ]]; then
-    echo "Usage: sddm-set-background <path-to-image>" >&2
-    exit 1
+[[ $# -eq 1 && -n "$1" ]] || die "usage: sddm-set-background <path-to-image>"
+
+WALLPAPER="$(realpath -e -- "$1" 2>/dev/null)" || die "file not found: $1"
+[[ -f "$WALLPAPER" ]] || die "not a regular file: $WALLPAPER"
+
+# Only wallpaper locations: users' homes and the system wallpaper folders.
+case "$WALLPAPER" in
+    /home/*/*|/usr/share/wallpapers/*|/usr/share/backgrounds/*) ;;
+    *) die "refusing path outside /home, /usr/share/wallpapers, /usr/share/backgrounds: $WALLPAPER" ;;
+esac
+
+# No control characters (a newline would add lines to theme.conf) and no backslashes.
+if [[ "$WALLPAPER" =~ [[:cntrl:]] || "$WALLPAPER" == *\\* ]]; then
+    die "refusing path with control characters or backslashes"
 fi
 
-if [[ ! -f "$WALLPAPER" ]]; then
-    echo "ERROR: file not found: $WALLPAPER" >&2
-    exit 1
+if command -v file &>/dev/null; then
+    mime="$(file --brief --mime-type -- "$WALLPAPER")"
+    [[ "$mime" == image/* ]] || die "not an image ($mime): $WALLPAPER"
+else
+    shopt -s nocasematch
+    [[ "$WALLPAPER" =~ \.(jpe?g|png|webp|bmp|gif|svgz?|jxl|avif)$ ]] || die "not an image: $WALLPAPER"
+    shopt -u nocasematch
 fi
 
 get_sddm_theme() {
@@ -29,15 +48,20 @@ get_sddm_theme() {
 THEME="$(get_sddm_theme)"
 THEME_CONF="/usr/share/sddm/themes/$THEME/theme.conf"
 
-if [[ ! -f "$THEME_CONF" ]]; then
-    echo "ERROR: SDDM theme config not found: $THEME_CONF" >&2
-    exit 1
-fi
+[[ -f "$THEME_CONF" ]] || die "SDDM theme config not found: $THEME_CONF"
 
-if grep -q "^background=" "$THEME_CONF"; then
-    sed -i "s|^background=.*|background=$WALLPAPER|" "$THEME_CONF"
-else
-    echo "background=$WALLPAPER" >> "$THEME_CONF"
-fi
+# Rewrite background= with awk reading the path from the environment (plain text, no escapes),
+# into a temp file next to the config, then move it into place with the original owner and mode.
+tmp="$(mktemp "$THEME_CONF.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+WALLPAPER="$WALLPAPER" awk '
+    /^background=/ { print "background=" ENVIRON["WALLPAPER"]; done = 1; next }
+    { print }
+    END { if (!done) print "background=" ENVIRON["WALLPAPER"] }
+' "$THEME_CONF" > "$tmp"
+chown --reference="$THEME_CONF" "$tmp"
+chmod --reference="$THEME_CONF" "$tmp"
+mv -f "$tmp" "$THEME_CONF"
+trap - EXIT
 
 echo "SDDM background updated ($THEME): $WALLPAPER"
